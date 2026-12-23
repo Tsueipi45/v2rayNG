@@ -45,6 +45,7 @@
     <string name="menu_item_import_config_manually_trojan">Thêm [Trojan]</string>
     <string name="menu_item_import_config_manually_wireguard">Thêm [WireGuard]</string>
     <string name="menu_item_import_config_manually_hysteria2">Thêm [Hysteria2]</string>
+    <string name="menu_item_import_config_manually_anytls">Thêm [AnyTLS]</string>
     <string name="menu_item_import_config_manually_masque">Thêm [MASQUE]</string>
     <string name="confirm_delete_visible_profiles">Bạn có chắc muốn xóa tất cả cấu hình đang hiển thị không?</string>
     <string name="confirm_delete_duplicate_profiles">Bạn có chắc muốn xóa tất cả cấu hình trùng lặp đang hiển thị không?</string>
@@ -603,4 +604,5 @@
     <string name="action_more">Thêm</string>
     <string name="action_clear">Xoá</string>
     <string name="connection_connected_tv">Đã kết nối</string>
+    <string name="toast_anytls_unverified">Máy chủ AnyTLS chưa được xác minh. Hãy yêu cầu nhà cung cấp cấp chứng chỉ TLS đáng tin cậy hoặc dấu vân tay SHA-256 của chứng chỉ.</string>
 </resources>

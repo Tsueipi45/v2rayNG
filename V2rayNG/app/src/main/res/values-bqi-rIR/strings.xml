@@ -45,6 +45,7 @@
     <string name="menu_item_import_config_manually_trojan">ٱووردن [Trojan]</string>
     <string name="menu_item_import_config_manually_wireguard">ٱووردن [WireGuard]</string>
     <string name="menu_item_import_config_manually_hysteria2">ٱووردن [Hysteria2]</string>
+    <string name="menu_item_import_config_manually_anytls">ٱووردن [AnyTLS]</string>
     <string name="menu_item_import_config_manually_masque">ٱووردن [MASQUE]</string>
     <string name="confirm_delete_visible_profiles">پوی کانفیگا ک هیم سکو نشووݩ داڌه ابۊن پاک ابۊن، هنی هم اخۊی پاکسووݩ کۊنی؟</string>
     <string name="confirm_delete_duplicate_profiles">پوی کانفیگا تکراری ک هیم سکو نشووݩ داڌه ابۊن پاک ابۊن، هنی هم اخۊی پاکسووݩ کۊنی؟</string>
@@ -605,4 +606,5 @@
     <string name="action_more">قلوه</string>
     <string name="action_clear">روفتن</string>
     <string name="connection_connected_tv">منپیز هڌ</string>
+    <string name="toast_anytls_unverified">هویت سرور AnyTLS تأیید نَبی. زِ فراهم‌کُننده گواهی معتبر TLS یا اثر انگشت SHA-256 گواهی بخواین.</string>
 </resources>

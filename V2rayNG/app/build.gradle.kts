@@ -49,7 +49,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            applicationIdSuffix = ".anytls.debug"
+        }
         release {
+            applicationIdSuffix = ".anytls"
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

@@ -45,6 +45,7 @@
     <string name="menu_item_import_config_manually_trojan">Adicionar [Trojan]</string>
     <string name="menu_item_import_config_manually_wireguard">Adicionar [WireGuard]</string>
     <string name="menu_item_import_config_manually_hysteria2">Adicionar [Hysteria2]</string>
+    <string name="menu_item_import_config_manually_anytls">Adicionar [AnyTLS]</string>
     <string name="menu_item_import_config_manually_masque">Adicionar [MASQUE]</string>
     <string name="confirm_delete_visible_profiles">Tem certeza de que deseja excluir todos os perfis exibidos atualmente?</string>
     <string name="confirm_delete_duplicate_profiles">Tem certeza de que deseja excluir todos os perfis duplicados exibidos atualmente?</string>
@@ -604,4 +605,5 @@
     <string name="action_back">Voltar</string>
     <string name="action_more">Mais</string>
     <string name="action_clear">Limpar</string>
+    <string name="toast_anytls_unverified">Identidade do servidor AnyTLS não verificada. Solicite ao provedor um certificado TLS confiável ou a impressão digital SHA-256 do certificado.</string>
 </resources>

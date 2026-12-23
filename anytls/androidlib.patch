@@ -1,0 +1,681 @@
+diff --git a/go.mod b/go.mod
+index a3c46a3..f23fe4e 100644
+--- a/go.mod
++++ b/go.mod
+@@ -5,0 +6 @@ require (
++	github.com/anytls/sing-anytls v0.0.13
+@@ -6,0 +8 @@ require (
++	github.com/sagernet/sing v0.6.1
+@@ -8,0 +11 @@ require (
++	google.golang.org/protobuf v1.36.12
+@@ -58 +60,0 @@ require (
+-	google.golang.org/protobuf v1.36.12 // indirect
+diff --git a/go.sum b/go.sum
+index 184b6f6..a3b6e04 100644
+--- a/go.sum
++++ b/go.sum
+@@ -2,0 +3,2 @@ github.com/apernet/quic-go v0.63.1-0.20261004180939-a10df75c260c/go.mod h1:J7UZV
++github.com/anytls/sing-anytls v0.0.13 h1:FL+krjOmwpYYLpl5rrV/BrzDMfxbi05YgIQh+NAA37c=
++github.com/anytls/sing-anytls v0.0.13/go.mod h1:7rjN6IukwysmdusYsrV51Fgu1uW6vsrdd6ctjnEAln8=
+@@ -68,0 +71,2 @@ github.com/rogpeppe/go-internal v1.9.0/go.mod h1:WtVeX8xhTBvf0smdhujwtBcq4Qrzq/f
++github.com/sagernet/sing v0.6.1 h1:mJ6e7Ir2wtCoGLbdnnXWBsNJu5YHtbXmv66inoE0zFA=
++github.com/sagernet/sing v0.6.1/go.mod h1:ARkL0gM13/Iv5VCZmci/NuoOlePoIsW0m7BWfln/Hak=
+diff --git a/internal/anyout/client.go b/internal/anyout/client.go
+new file mode 100644
+index 0000000..8aca513
+--- /dev/null
++++ b/internal/anyout/client.go
+@@ -0,0 +1,192 @@
++// Package anyout adds a native AnyTLS outbound to the mobile Xray instance.
++package anyout
++
++import (
++	"context"
++	"crypto/sha256"
++	"crypto/tls"
++	"encoding/hex"
++	"errors"
++	"io"
++	"net"
++	"strings"
++	"time"
++
++	anytls "github.com/anytls/sing-anytls"
++	"github.com/sagernet/sing/common/logger"
++	M "github.com/sagernet/sing/common/metadata"
++	"github.com/sagernet/sing/common/uot"
++	"github.com/xtls/xray-core/common"
++	"github.com/xtls/xray-core/common/buf"
++	xnet "github.com/xtls/xray-core/common/net"
++	"github.com/xtls/xray-core/common/serial"
++	"github.com/xtls/xray-core/common/session"
++	"github.com/xtls/xray-core/common/signal"
++	"github.com/xtls/xray-core/common/task"
++	"github.com/xtls/xray-core/core"
++	"github.com/xtls/xray-core/features/policy"
++	coreserial "github.com/xtls/xray-core/infra/conf/serial"
++	"github.com/xtls/xray-core/transport"
++	"github.com/xtls/xray-core/transport/internet"
++	"google.golang.org/protobuf/encoding/protojson"
++)
++
++// Load preserves the ordinary Xray sender configuration (including dialerProxy).
++// The temporary reject outbound only exists during Build, never in a running core.
++func Load(r io.Reader) (*core.Config, error) {
++	raw, err := coreserial.DecodeJSONConfig(r)
++	if err != nil {
++		return nil, err
++	}
++	replacements := make(map[int]*Config)
++	for i := range raw.OutboundConfigs {
++		ob := &raw.OutboundConfigs[i]
++		if !strings.EqualFold(ob.Protocol, "anytls") {
++			continue
++		}
++		c := new(Config)
++		if ob.Settings == nil || protojson.Unmarshal(*ob.Settings, c) != nil || c.Password == "" || c.Address == "" || c.Port == 0 || c.Port > 65535 {
++			return nil, errors.New("invalid AnyTLS settings")
++		}
++		if ob.MuxSettings != nil && ob.MuxSettings.Enabled {
++			return nil, errors.New("AnyTLS requires disabled Xray mux")
++		}
++		replacements[i] = c
++		ob.Protocol = "blackhole"
++		ob.Settings = nil
++	}
++	cfg, err := raw.Build()
++	if err != nil {
++		return nil, err
++	}
++	for i, c := range replacements {
++		if i >= len(cfg.Outbound) || cfg.Outbound[i].Tag != raw.OutboundConfigs[i].Tag {
++			return nil, errors.New("unexpected outbound order")
++		}
++		cfg.Outbound[i].ProxySettings = serial.ToTypedMessage(c)
++	}
++	return cfg, nil
++}
++
++type client struct {
++	server    xnet.Destination
++	password  string
++	tlsConfig *tls.Config
++	limits    policy.Session
++}
++
++func init() {
++	common.Must(common.RegisterConfig((*Config)(nil), func(ctx context.Context, v any) (any, error) {
++		c := v.(*Config)
++		host := strings.Trim(c.Address, "[]")
++		sni := c.Sni
++		if sni == "" {
++			sni = host
++		}
++		tc := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: sni, InsecureSkipVerify: c.Insecure}
++		for _, s := range strings.Split(c.Alpn, ",") {
++			if p := strings.TrimSpace(s); p != "" {
++				tc.NextProtos = append(tc.NextProtos, p)
++			}
++		}
++		if c.Pin != "" {
++			pin, err := hex.DecodeString(strings.ReplaceAll(c.Pin, ":", ""))
++			if err != nil || len(pin) != sha256.Size {
++				return nil, errors.New("invalid AnyTLS certificate pin")
++			}
++			// An explicit leaf certificate pin also works with self-signed servers.
++			tc.InsecureSkipVerify = true
++			tc.VerifyConnection = func(s tls.ConnectionState) error {
++				if len(s.PeerCertificates) == 0 || sha256.Sum256(s.PeerCertificates[0].Raw) != [32]byte(pin) {
++					return errors.New("AnyTLS certificate pin mismatch")
++				}
++				return nil
++			}
++		}
++		p := core.MustFromContext(ctx).GetFeature(policy.ManagerType()).(policy.Manager).ForLevel(0)
++		return &client{server: xnet.TCPDestination(xnet.ParseAddress(host), xnet.Port(c.Port)), password: c.Password, tlsConfig: tc, limits: p}, nil
++	}))
++}
++
++// Scope sessions to an Xray link so a reload, route change or speed test never
++// reuses a dialer from a different VPN or from a different outbound chain.
++func (c *client) Process(ctx context.Context, link *transport.Link, dialer internet.Dialer) error {
++	obs := session.OutboundsFromContext(ctx)
++	if len(obs) == 0 || !obs[len(obs)-1].Target.IsValid() {
++		return errors.New("missing AnyTLS target")
++	}
++	ob := obs[len(obs)-1]
++	ob.Name = "anytls"
++	ob.CanSpliceCopy = 2
++	target := ob.Target
++	dest := M.ParseSocksaddrHostPort(strings.Trim(target.Address.String(), "[]"), uint16(target.Port))
++	udp := target.Network == xnet.Network_UDP
++	if !udp && target.Network != xnet.Network_TCP {
++		return errors.New("unsupported AnyTLS network")
++	}
++	ctx, cancel := context.WithCancel(ctx)
++	defer cancel()
++	var wire net.Conn
++	cl, err := anytls.NewClient(ctx, anytls.ClientConfig{
++		Password: c.password, Logger: logger.NOP(), DisableReuse: true,
++		DialOut: func(dctx context.Context) (net.Conn, error) {
++			hctx, stop := context.WithTimeout(dctx, 15*time.Second)
++			defer stop()
++			raw, err := dialer.Dial(hctx, c.server)
++			if err != nil {
++				return nil, err
++			}
++			wire = raw
++			conn := tls.Client(raw, c.tlsConfig)
++			_ = raw.SetDeadline(time.Now().Add(15 * time.Second))
++			if err = conn.HandshakeContext(hctx); err != nil {
++				raw.Close()
++				return nil, err
++			}
++			return conn, nil
++		},
++	})
++	if err != nil {
++		return err
++	}
++	defer cl.Close()
++	defer func() {
++		if wire != nil {
++			wire.Close()
++		}
++	}()
++	endpoint := dest
++	if udp {
++		endpoint = uot.RequestDestination(uot.Version)
++	}
++	stream, err := cl.CreateProxy(ctx, endpoint)
++	if err != nil {
++		return err
++	}
++	defer stream.Close()
++	var conn net.Conn = stream
++	if udp {
++		conn, err = (&uot.Client{Version: uot.Version}).DialConn(stream, true, dest)
++		if err != nil {
++			return err
++		}
++	}
++	if wire != nil {
++		_ = wire.SetDeadline(time.Time{})
++	}
++	t := c.limits.Timeouts
++	timer := signal.CancelAfterInactivity(ctx, cancel, t.ConnectionIdle)
++	up := func() error {
++		defer timer.SetTimeout(t.DownlinkOnly)
++		return buf.Copy(link.Reader, buf.NewWriter(conn), buf.UpdateActivity(timer))
++	}
++	down := func() error {
++		defer timer.SetTimeout(t.UplinkOnly)
++		reader := buf.NewReader(conn)
++		if udp {
++			reader = buf.NewPacketReader(conn)
++		}
++		return buf.Copy(reader, link.Writer, buf.UpdateActivity(timer))
++	}
++	return task.Run(ctx, up, task.OnSuccess(down, task.Close(link.Writer)))
++}
+diff --git a/internal/anyout/client_test.go b/internal/anyout/client_test.go
+new file mode 100644
+index 0000000..0a4a1bc
+--- /dev/null
++++ b/internal/anyout/client_test.go
+@@ -0,0 +1,139 @@
++package anyout
++
++import (
++	"context"
++	"crypto/sha256"
++	"crypto/tls"
++	"fmt"
++	"io"
++	"net"
++	"net/http/httptest"
++	"strings"
++	"testing"
++	"time"
++
++	anytls "github.com/anytls/sing-anytls"
++	"github.com/anytls/sing-anytls/padding"
++	"github.com/sagernet/sing/common/logger"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++	"github.com/sagernet/sing/common/uot"
++	xnet "github.com/xtls/xray-core/common/net"
++	"github.com/xtls/xray-core/core"
++	_ "github.com/xtls/xray-core/main/distro/all"
++)
++
++type echo struct{}
++
++func (echo) NewConnectionEx(_ context.Context, c net.Conn, _, dest M.Socksaddr, _ N.CloseHandlerFunc) {
++	defer c.Close()
++	if dest.Fqdn == uot.MagicAddress {
++		req, err := uot.ReadRequest(c)
++		if err != nil || !req.IsConnect || req.Destination.Port != 53 {
++			return
++		}
++		c = uot.NewConn(c, *req)
++	} else if dest.Fqdn != "echo.invalid" || dest.Port != 443 {
++		return
++	}
++	b := make([]byte, 2000)
++	for {
++		n, err := c.Read(b)
++		if err != nil {
++			return
++		}
++		if _, err = c.Write(b[:n]); err != nil {
++			return
++		}
++	}
++}
++
++func TestLoopback(t *testing.T) {
++	fixture := httptest.NewTLSServer(nil)
++	cert := fixture.TLS.Certificates[0]
++	fixture.Close()
++	pin := fmt.Sprintf("%x", sha256.Sum256(cert.Certificate[0]))
++	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer ln.Close()
++	srv, err := anytls.NewService(anytls.ServiceConfig{Users: []anytls.User{{Name: "local", Password: "test-only"}}, Logger: logger.NOP(), Handler: echo{}, PaddingScheme: padding.DefaultPaddingScheme})
++	if err != nil {
++		t.Fatal(err)
++	}
++	go func() {
++		for {
++			c, err := ln.Accept()
++			if err != nil {
++				return
++			}
++			go func(c net.Conn) {
++				defer c.Close()
++				c.SetDeadline(time.Now().Add(6 * time.Second))
++				tc := c.(*tls.Conn)
++				if tc.Handshake() != nil || tc.ConnectionState().ServerName != "test.invalid" {
++					return
++				}
++				_ = srv.NewConnection(context.Background(), c, M.Socksaddr{}, nil)
++			}(c)
++		}
++	}()
++	for _, tc := range []struct {
++		name, pin         string
++		insecure, udp, ok bool
++	}{
++		{"tcp", pin, false, false, true}, {"udp", pin, false, true, true}, {"subscriptionFlag", "", true, false, true},
++		{"defaultRejectsSelfSigned", "", false, false, false}, {"wrongPinEvenIfInsecure", strings.Repeat("0", 64), true, false, false},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			raw := fmt.Sprintf(`{"outbounds":[{"tag":"proxy","protocol":"anytls","settings":{"address":"127.0.0.1","port":%d,"password":"test-only","sni":"test.invalid","insecure":%t,"pin":"%s"},"mux":{"enabled":false}},{"protocol":"freedom","tag":"direct"}]}`, ln.Addr().(*net.TCPAddr).Port, tc.insecure, tc.pin)
++			cfg, err := Load(strings.NewReader(raw))
++			if err != nil {
++				t.Fatal(err)
++			}
++			instance, err := core.New(cfg)
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer instance.Close()
++			if err = instance.Start(); err != nil {
++				t.Fatal(err)
++			}
++			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
++			defer cancel()
++			dest := xnet.TCPDestination(xnet.DomainAddress("echo.invalid"), 443)
++			if tc.udp {
++				dest = xnet.UDPDestination(xnet.ParseAddress("192.0.2.1"), 53)
++			}
++			conn, err := core.Dial(ctx, instance, dest)
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer conn.Close()
++			success := true
++			for _, s := range []string{"ping", "second-message"} {
++				if _, err = conn.Write([]byte(s)); err != nil {
++					success = false
++					break
++				}
++				b := make([]byte, len(s))
++				if _, err = io.ReadFull(conn, b); err != nil || string(b) != s {
++					success = false
++					break
++				}
++			}
++			if success != tc.ok {
++				t.Fatalf("echo success = %v, err: %v", success, err)
++			}
++		})
++	}
++}
++
++func TestInvalid(t *testing.T) {
++	for _, settings := range []string{`{}`, `{"address":"localhost","password":"example","port":65536}`, `{"address":"localhost","port":443}`} {
++		if _, err := Load(strings.NewReader(`{"outbounds":[{"protocol":"anytls","settings":` + settings + `}]}`)); err == nil {
++			t.Fatal("bad settings accepted")
++		}
++	}
++}
+diff --git a/internal/anyout/config.pb.go b/internal/anyout/config.pb.go
+new file mode 100644
+index 0000000..283046d
+--- /dev/null
++++ b/internal/anyout/config.pb.go
+@@ -0,0 +1,176 @@
++// Code generated by protoc-gen-go. DO NOT EDIT.
++// versions:
++// 	protoc-gen-go v1.36.12
++// 	protoc        v6.33.2
++// source: internal/anyout/config.proto
++
++package anyout
++
++import (
++	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
++	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
++	reflect "reflect"
++	sync "sync"
++	unsafe "unsafe"
++)
++
++const (
++	// Verify that this generated code is sufficiently up-to-date.
++	_ = protoimpl.EnforceVersion(20 - protoimpl.MinVersion)
++	// Verify that runtime/protoimpl is sufficiently up-to-date.
++	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
++)
++
++type Config struct {
++	state         protoimpl.MessageState `protogen:"open.v1"`
++	Address       string                 `protobuf:"bytes,1,opt,name=address,proto3" json:"address,omitempty"`
++	Port          uint32                 `protobuf:"varint,2,opt,name=port,proto3" json:"port,omitempty"`
++	Password      string                 `protobuf:"bytes,3,opt,name=password,proto3" json:"password,omitempty"`
++	Sni           string                 `protobuf:"bytes,4,opt,name=sni,proto3" json:"sni,omitempty"`
++	Insecure      bool                   `protobuf:"varint,5,opt,name=insecure,proto3" json:"insecure,omitempty"`
++	Alpn          string                 `protobuf:"bytes,6,opt,name=alpn,proto3" json:"alpn,omitempty"`
++	Pin           string                 `protobuf:"bytes,7,opt,name=pin,proto3" json:"pin,omitempty"`
++	unknownFields protoimpl.UnknownFields
++	sizeCache     protoimpl.SizeCache
++}
++
++func (x *Config) Reset() {
++	*x = Config{}
++	mi := &file_internal_anyout_config_proto_msgTypes[0]
++	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
++	ms.StoreMessageInfo(mi)
++}
++
++func (x *Config) String() string {
++	return protoimpl.X.MessageStringOf(x)
++}
++
++func (*Config) ProtoMessage() {}
++
++func (x *Config) ProtoReflect() protoreflect.Message {
++	mi := &file_internal_anyout_config_proto_msgTypes[0]
++	if x != nil {
++		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
++		if ms.LoadMessageInfo() == nil {
++			ms.StoreMessageInfo(mi)
++		}
++		return ms
++	}
++	return mi.MessageOf(x)
++}
++
++// Deprecated: Use Config.ProtoReflect.Descriptor instead.
++func (*Config) Descriptor() ([]byte, []int) {
++	return file_internal_anyout_config_proto_rawDescGZIP(), []int{0}
++}
++
++func (x *Config) GetAddress() string {
++	if x != nil {
++		return x.Address
++	}
++	return ""
++}
++
++func (x *Config) GetPort() uint32 {
++	if x != nil {
++		return x.Port
++	}
++	return 0
++}
++
++func (x *Config) GetPassword() string {
++	if x != nil {
++		return x.Password
++	}
++	return ""
++}
++
++func (x *Config) GetSni() string {
++	if x != nil {
++		return x.Sni
++	}
++	return ""
++}
++
++func (x *Config) GetInsecure() bool {
++	if x != nil {
++		return x.Insecure
++	}
++	return false
++}
++
++func (x *Config) GetAlpn() string {
++	if x != nil {
++		return x.Alpn
++	}
++	return ""
++}
++
++func (x *Config) GetPin() string {
++	if x != nil {
++		return x.Pin
++	}
++	return ""
++}
++
++var File_internal_anyout_config_proto protoreflect.FileDescriptor
++
++const file_internal_anyout_config_proto_rawDesc = "" +
++	"\n" +
++	"\x1cinternal/anyout/config.proto\x12\x0ev2rayng.anytls\"\xa6\x01\n" +
++	"\x06Config\x12\x18\n" +
++	"\aaddress\x18\x01 \x01(\tR\aaddress\x12\x12\n" +
++	"\x04port\x18\x02 \x01(\rR\x04port\x12\x1a\n" +
++	"\bpassword\x18\x03 \x01(\tR\bpassword\x12\x10\n" +
++	"\x03sni\x18\x04 \x01(\tR\x03sni\x12\x1a\n" +
++	"\binsecure\x18\x05 \x01(\bR\binsecure\x12\x12\n" +
++	"\x04alpn\x18\x06 \x01(\tR\x04alpn\x12\x10\n" +
++	"\x03pin\x18\a \x01(\tR\x03pinB5Z3github.com/2dust/AndroidLibXrayLite/internal/anyoutb\x06proto3"
++
++var (
++	file_internal_anyout_config_proto_rawDescOnce sync.Once
++	file_internal_anyout_config_proto_rawDescData []byte
++)
++
++func file_internal_anyout_config_proto_rawDescGZIP() []byte {
++	file_internal_anyout_config_proto_rawDescOnce.Do(func() {
++		file_internal_anyout_config_proto_rawDescData = protoimpl.X.CompressGZIP(unsafe.Slice(unsafe.StringData(file_internal_anyout_config_proto_rawDesc), len(file_internal_anyout_config_proto_rawDesc)))
++	})
++	return file_internal_anyout_config_proto_rawDescData
++}
++
++var file_internal_anyout_config_proto_msgTypes = make([]protoimpl.MessageInfo, 1)
++var file_internal_anyout_config_proto_goTypes = []any{
++	(*Config)(nil), // 0: v2rayng.anytls.Config
++}
++var file_internal_anyout_config_proto_depIdxs = []int32{
++	0, // [0:0] is the sub-list for method output_type
++	0, // [0:0] is the sub-list for method input_type
++	0, // [0:0] is the sub-list for extension type_name
++	0, // [0:0] is the sub-list for extension extendee
++	0, // [0:0] is the sub-list for field type_name
++}
++
++func init() { file_internal_anyout_config_proto_init() }
++func file_internal_anyout_config_proto_init() {
++	if File_internal_anyout_config_proto != nil {
++		return
++	}
++	type x struct{}
++	out := protoimpl.TypeBuilder{
++		File: protoimpl.DescBuilder{
++			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
++			RawDescriptor: unsafe.Slice(unsafe.StringData(file_internal_anyout_config_proto_rawDesc), len(file_internal_anyout_config_proto_rawDesc)),
++			NumEnums:      0,
++			NumMessages:   1,
++			NumExtensions: 0,
++			NumServices:   0,
++		},
++		GoTypes:           file_internal_anyout_config_proto_goTypes,
++		DependencyIndexes: file_internal_anyout_config_proto_depIdxs,
++		MessageInfos:      file_internal_anyout_config_proto_msgTypes,
++	}.Build()
++	File_internal_anyout_config_proto = out.File
++	file_internal_anyout_config_proto_goTypes = nil
++	file_internal_anyout_config_proto_depIdxs = nil
++}
+diff --git a/internal/anyout/config.proto b/internal/anyout/config.proto
+new file mode 100644
+index 0000000..9485c9a
+--- /dev/null
++++ b/internal/anyout/config.proto
+@@ -0,0 +1,12 @@
++syntax = "proto3";
++package v2rayng.anytls;
++option go_package = "github.com/2dust/AndroidLibXrayLite/internal/anyout";
++message Config {
++  string address = 1;
++  uint32 port = 2;
++  string password = 3;
++  string sni = 4;
++  bool insecure = 5;
++  string alpn = 6;
++  string pin = 7;
++}
+diff --git a/libv2ray_anytls_test.go b/libv2ray_anytls_test.go
+new file mode 100644
+index 0000000..d4707c3
+--- /dev/null
++++ b/libv2ray_anytls_test.go
+@@ -0,0 +1,88 @@
++package libv2ray
++
++import (
++	"bufio"
++	"context"
++	"crypto/tls"
++	"fmt"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"testing"
++	"time"
++
++	anytls "github.com/anytls/sing-anytls"
++	"github.com/anytls/sing-anytls/padding"
++	"github.com/sagernet/sing/common/logger"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++)
++
++type testCallback struct{}
++
++func (testCallback) Startup() int                 { return 0 }
++func (testCallback) Shutdown() int                { return 0 }
++func (testCallback) OnEmitStatus(int, string) int { return 0 }
++
++type testHTTP struct{}
++
++func (testHTTP) NewConnectionEx(_ context.Context, c net.Conn, _, d M.Socksaddr, _ N.CloseHandlerFunc) {
++	defer c.Close()
++	if d.Fqdn != "probe.invalid" || d.Port != 80 {
++		return
++	}
++	req, err := http.ReadRequest(bufio.NewReader(c))
++	if err != nil {
++		return
++	}
++	defer req.Body.Close()
++	if req.URL.Path == "/probe" {
++		fmt.Fprint(c, "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
++	}
++}
++
++func TestAnyTLSMobileEntryPoints(t *testing.T) {
++	fixture := httptest.NewTLSServer(nil)
++	cert := fixture.TLS.Certificates[0]
++	fixture.Close()
++	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer ln.Close()
++	srv, err := anytls.NewService(anytls.ServiceConfig{Users: []anytls.User{{Password: "test-only", Name: "test"}}, Handler: testHTTP{}, Logger: logger.NOP(), PaddingScheme: padding.DefaultPaddingScheme})
++	if err != nil {
++		t.Fatal(err)
++	}
++	go func() {
++		for {
++			c, err := ln.Accept()
++			if err != nil {
++				return
++			}
++			go func(c net.Conn) {
++				defer c.Close()
++				c.SetDeadline(time.Now().Add(8 * time.Second))
++				_ = srv.NewConnection(context.Background(), c, M.Socksaddr{}, nil)
++			}(c)
++		}
++	}()
++	raw := fmt.Sprintf(`{"stats":{},"outbounds":[{"tag":"proxy","protocol":"anytls","settings":{"address":"127.0.0.1","port":%d,"password":"test-only","insecure":true,"sni":"test.invalid"},"streamSettings":{"network":"tcp"},"mux":{"enabled":false,"concurrency":-1}}]}`, ln.Addr().(*net.TCPAddr).Port)
++	const probe = "http://probe.invalid/probe"
++	if ms, err := MeasureOutboundDelay(raw, probe); err != nil || ms < 0 {
++		t.Fatalf("offline probe: %d, %v", ms, err)
++	}
++	controller := NewCoreController(testCallback{})
++	defer controller.StopLoop()
++	for i := 0; i < 2; i++ {
++		if err := controller.StartLoop(raw, 0); err != nil {
++			t.Fatal(err)
++		}
++		if ms, err := controller.MeasureDelay(probe); err != nil || ms < 0 {
++			t.Fatalf("live probe: %d, %v", ms, err)
++		}
++		if err := controller.StopLoop(); err != nil || controller.GetIsRunning() {
++			t.Fatal("failed to stop")
++		}
++	}
++}
+diff --git a/libv2ray_main.go b/libv2ray_main.go
+index 63db8ec..79f2037 100644
+--- a/libv2ray_main.go
++++ b/libv2ray_main.go
+@@ -11,0 +12 @@ import (
++	"github.com/2dust/AndroidLibXrayLite/internal/anyout"
+@@ -16 +16,0 @@ import (
+-	coreserial "github.com/xtls/xray-core/infra/conf/serial"
+@@ -231 +231 @@ func startCore(configContent string, tunFd int32) (*core.Instance, error) {
+-	config, err := coreserial.LoadJSONConfig(strings.NewReader(configContent))
++	config, err := anyout.Load(strings.NewReader(configContent))
+diff --git a/libv2ray_utils.go b/libv2ray_utils.go
+index c1e5766..9d6ccb0 100644
+--- a/libv2ray_utils.go
++++ b/libv2ray_utils.go
+@@ -13,0 +14 @@ import (
++	"github.com/2dust/AndroidLibXrayLite/internal/anyout"
+@@ -18 +18,0 @@ import (
+-	coreserial "github.com/xtls/xray-core/infra/conf/serial"
+@@ -106 +106 @@ func newProbeInstance(ctx context.Context, configContent string) (*core.Instance
+-	config, err := coreserial.LoadJSONConfig(strings.NewReader(configContent))
++	config, err := anyout.Load(strings.NewReader(configContent))

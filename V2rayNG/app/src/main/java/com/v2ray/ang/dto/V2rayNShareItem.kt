@@ -1,5 +1,6 @@
 package com.v2ray.ang.dto
 
+import com.v2ray.ang.AppConfig
 import com.v2ray.ang.dto.entities.ProfileItem
 import com.v2ray.ang.enums.BalancerStrategyType
 import com.v2ray.ang.enums.EConfigType
@@ -90,11 +91,14 @@ data class V2rayNShareItem(
             7 -> EConfigType.HYSTERIA2
             // 8 -> EConfigType.TUIC
             9 -> EConfigType.WIREGUARD
+            11 -> EConfigType.ANYTLS
             10 -> EConfigType.HTTP
             101 -> EConfigType.POLICYGROUP
             102 -> EConfigType.PROXYCHAIN
             else -> return null
         }
+        val isAnyTls = configType == EConfigType.ANYTLS
+        if (isAnyTls && (Address.isNullOrBlank() || Password.isNullOrBlank() || Port !in 1..65535)) return null
         val network = if (configType == EConfigType.HYSTERIA2) "hysteria" else
             when (Network) {
                 "raw" -> "tcp"
@@ -114,7 +118,7 @@ data class V2rayNShareItem(
             },
             flow = ProtoExtraObj?.Flow.orEmpty(),
             username = Username.orEmpty(),
-            network = network,
+            network = if (isAnyTls) NetworkType.TCP.type else network,
             headerType = when (network) {
                 NetworkType.TCP.type -> TransportExtraObj?.RawHeaderType
                 NetworkType.KCP.type -> TransportExtraObj?.KcpHeaderType
@@ -130,11 +134,11 @@ data class V2rayNShareItem(
             xhttpMode = TransportExtraObj?.XhttpMode,
             xhttpExtra = TransportExtraObj?.XhttpExtra,
             finalMask = Finalmask,
-            security = StreamSecurity,
+            security = if (isAnyTls) AppConfig.TLS else StreamSecurity,
             sni = Sni,
             alpn = Alpn,
             fingerPrint = Fingerprint,
-            insecure = AllowInsecure?.toBoolean(),
+            insecure = if (isAnyTls) AllowInsecure == "1" || AllowInsecure.toBoolean() else AllowInsecure?.toBoolean(),
             echConfigList = EchConfigList,
             verifyPeerCertByName = VerifyPeerCertByName,
             pinnedCA256 = CertSha,

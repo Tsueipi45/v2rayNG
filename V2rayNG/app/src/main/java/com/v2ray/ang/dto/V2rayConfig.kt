@@ -91,6 +91,11 @@ data class V2rayConfig(
             var flow: String? = null,
             /*Trojan/Shadowsocks*/
             var password: String? = null,
+            /*AnyTLS*/
+            var sni: String? = null,
+            var insecure: Boolean? = null,
+            var alpn: String? = null,
+            var pin: String? = null,
             /*Shadowsocks*/
             var method: String? = null,
             /*Hysteria/Hysteria2*/

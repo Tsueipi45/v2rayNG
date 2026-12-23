@@ -40,6 +40,7 @@
     <string name="menu_item_import_config_manually_trojan">[Trojan] زیاتول</string>
     <string name="menu_item_import_config_manually_wireguard">[WireGuard] زیاتول</string>
     <string name="menu_item_import_config_manually_hysteria2">[Hysteria2] زیاتول</string>
+    <string name="menu_item_import_config_manually_anytls">[AnyTLS] زیاتول</string>
     <string name="menu_item_import_config_manually_masque">[MASQUE] زیاتول</string>
     <string name="confirm_delete_visible_profiles">ایا ډاډه یاست چې غواړئ ټول هغه پروفایلونه ړنګ کړئ چې اوس ښکاري؟</string>
     <string name="confirm_delete_duplicate_profiles">ایا ډاډه یاست چې غواړئ ټول تکراري پروفایلونه ړنګ کړئ چې اوس ښکاري؟</string>
@@ -515,4 +516,5 @@
     <string name="action_more">نور</string>
     <string name="action_clear">پاکول</string>
     <string name="connection_connected_tv">وصل دی</string>
+    <string name="toast_anytls_unverified">د AnyTLS سرور پېژندنه نه ده تایید شوې. له چمتو کوونکي څخه د باور وړ TLS سند یا د سند SHA-256 نښه وغواړئ.</string>
 </resources>

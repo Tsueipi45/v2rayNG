@@ -51,15 +51,20 @@ class V2rayNFmtTest {
             listOf(
                 node(7, "hy2"),
                 node(8, "tuic"),
-                node(11, "anytls"),
+                node(11, "anytls", extra = ""","Sni":"demo.invalid","AllowInsecure":"1""""),
                 node(13, "custom"),
                 node(6, "trojan"),
             ),
             "sub",
         )
 
-        assertEquals(listOf("hy2", "trojan"), profiles.map { it.remarks })
-        assertEquals(listOf(EConfigType.HYSTERIA2, EConfigType.TROJAN), profiles.map { it.configType })
+        assertEquals(listOf("hy2", "anytls", "trojan"), profiles.map { it.remarks })
+        assertEquals(listOf(EConfigType.HYSTERIA2, EConfigType.ANYTLS, EConfigType.TROJAN), profiles.map { it.configType })
+        val anyTls = profiles.single { it.configType == EConfigType.ANYTLS }
+        assertEquals("demo.invalid", anyTls.sni)
+        assertEquals(true, anyTls.insecure)
+        assertEquals("tls", anyTls.security)
+        assertEquals(EConfigType.MASQUE, EConfigType.fromInt(11))
     }
 
     @Test

@@ -225,6 +225,7 @@ object AppConfig {
     const val SOCKS5 = "socks5://"
     const val HTTP = "http://"
     const val VLESS = "vless://"
+    const val ANYTLS = "anytls://"
     const val TROJAN = "trojan://"
     const val WIREGUARD = "wireguard://"
     const val TUIC = "tuic://"
